@@ -113,22 +113,28 @@ struct DumpHost {
     cells: Option<(u16, u16)>,
 }
 
-/// The Braille view as an image: each dot a 3x3 square, raised dots in the
-/// cell's foreground colour. Cells are 6x12 pixels.
+/// The Braille view as an image, the way a terminal shows it: cells of
+/// 10x20 pixels on the cell's background, each raised dot a round dot in
+/// the foreground colour.
 fn braille_ppm(v: &Video, cols: u16, rows: u16) -> Vec<u8> {
+    const CW: usize = 10;
+    const CH: usize = 20;
     let lay = Layout::fit(cols, rows);
     let cells = render::render(v.front_page(), &v.palette, lay);
-    let (w, h) = (cols as usize * 6, rows as usize * 12);
+    let (w, h) = (cols as usize * CW, rows as usize * CH);
     let mut img = vec![0u8; w * h * 3];
     for (i, c) in cells.iter().enumerate() {
-        let cx = (lay.x as usize + i % lay.cols as usize) * 6;
-        let cy = (lay.y as usize + i / lay.cols as usize) * 12;
+        let cx = (lay.x as usize + i % lay.cols as usize) * CW;
+        let cy = (lay.y as usize + i / lay.cols as usize) * CH;
         let bits = if c.ch == ' ' { 0 } else { c.ch as u32 - 0x2800 };
-        for py in 0..12 {
-            for px in 0..6 {
-                let (dc, dr) = (px / 3, py / 3);
+        for py in 0..CH {
+            for px in 0..CW {
+                let (dc, dr) = (px / 5, py / 5);
                 let bit = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]][dc][dr];
-                let col = if bits & bit != 0 { c.fg } else { c.bg };
+                // distance from the dot's centre, in tenths of a pixel
+                let (ox, oy) = ((px % 5) as i32 * 10 - 20, (py % 5) as i32 * 10 - 20);
+                let on = bits & bit != 0 && ox * ox + oy * oy <= 19 * 19;
+                let col = if on { c.fg } else { c.bg };
                 let o = ((cy + py) * w + cx + px) * 3;
                 img[o..o + 3].copy_from_slice(&col);
             }
@@ -158,6 +164,14 @@ impl Host for DumpHost {
             }
         }
         self.ms += frame_ms as u64;
+        if self.n % self.every == 0 {
+            // ffmpeg concat list: each kept frame with how long it shows
+            let line = format!("file 'frame_{:05}.ppm'\nduration {:.3}\n", self.n, (frame_ms.max(1) as u64 * self.every) as f64 / 1000.0);
+            let p = self.dir.join("frames.txt");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
         self.n += 1;
     }
     fn quit(&self) -> bool {
