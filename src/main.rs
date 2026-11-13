@@ -1,0 +1,307 @@
+//! Another Rift: Eric Chahi's Another World (1991) in Braille.
+//!
+//! A new engine for the game's own bytecode and polygons, which it reads
+//! from the player's copy of the 20th Anniversary Edition.
+
+mod input;
+mod render;
+mod resource;
+mod text;
+mod video;
+mod vm;
+
+use input::{Cmd, Input};
+use ratatui::crossterm::event::{self, Event, KeyboardEnhancementFlags, PushKeyboardEnhancementFlags, PopKeyboardEnhancementFlags};
+use ratatui::crossterm::{execute, terminal};
+use ratatui::style::Color;
+use render::Layout;
+use resource::Data;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use video::{Video, H, W};
+use vm::{Host, Vm};
+
+const USAGE: &str = "usage: another-rift [--data DIR] [--part 16001..16009] [--difficulty 0|1|2] [--lang en|fr|de|es|it] [--seconds N]
+       another-rift --dump DIR --frames N [--every K] [--cells COLSxROWS]
+           (frames as PPM images, no terminal; --cells draws the Braille view instead)
+
+The game data is the 20th Anniversary Edition's `game` folder. It is found
+through --data, $ANOTHER_RIFT_DATA, ./data, or ~/.local/share/another-rift.
+
+Keys: arrows (or WASD) move, Space or Enter is the button, P pauses, Q or Esc quits.";
+
+struct Args {
+    data: Option<PathBuf>,
+    part: u16,
+    difficulty: i16,
+    lang: String,
+    dump: Option<PathBuf>,
+    frames: u64,
+    every: u64,
+    cells: Option<(u16, u16)>,
+    seconds: Option<u64>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args { data: None, part: resource::PART_INTRO, difficulty: 1, lang: "en".into(), dump: None, frames: 600, every: 1, cells: None, seconds: None };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--data" => a.data = Some(PathBuf::from(val("--data")?)),
+            "--part" => a.part = val("--part")?.parse().map_err(|_| "--part takes a number")?,
+            "--difficulty" => a.difficulty = val("--difficulty")?.parse().map_err(|_| "--difficulty takes 0, 1 or 2")?,
+            "--lang" => a.lang = val("--lang")?,
+            "--dump" => a.dump = Some(PathBuf::from(val("--dump")?)),
+            "--frames" => a.frames = val("--frames")?.parse().map_err(|_| "--frames takes a number")?,
+            "--every" => a.every = val("--every")?.parse::<u64>().map_err(|_| "--every takes a number")?.max(1),
+            "--seconds" => a.seconds = Some(val("--seconds")?.parse().map_err(|_| "--seconds takes a number")?),
+            "--cells" => {
+                let v = val("--cells")?;
+                let (c, r) = v.split_once('x').ok_or("--cells takes COLSxROWS")?;
+                a.cells = Some((c.parse().map_err(|_| "bad --cells")?, r.parse().map_err(|_| "bad --cells")?));
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            _ => return Err(format!("unknown argument {arg}\n\n{USAGE}")),
+        }
+    }
+    Ok(a)
+}
+
+fn find_data(arg: Option<&Path>) -> Result<Data, String> {
+    if let Some(d) = arg {
+        return Data::open(d);
+    }
+    let mut tried = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = std::env::var("ANOTHER_RIFT_DATA") {
+        dirs.push(d.into());
+    }
+    dirs.push("data".into());
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = exe.parent() {
+            dirs.push(p.join("data"));
+        }
+    }
+    let share = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    if let Some(s) = share {
+        dirs.push(s.join("another-rift"));
+    }
+    for d in dirs {
+        match Data::open(&d) {
+            Ok(data) => return Ok(data),
+            Err(e) => tried.push(e),
+        }
+    }
+    Err(format!("{}\n\nPoint --data at the 20th Anniversary Edition's game folder.", tried.join("\n")))
+}
+
+/// Frames to PPM files, as fast as the machine runs.
+struct DumpHost {
+    dir: PathBuf,
+    every: u64,
+    n: u64,
+    limit: u64,
+    /// game time in milliseconds, from the frame lengths
+    ms: u64,
+    cells: Option<(u16, u16)>,
+}
+
+/// The Braille view as an image: each dot a 3x3 square, raised dots in the
+/// cell's foreground colour. Cells are 6x12 pixels.
+fn braille_ppm(v: &Video, cols: u16, rows: u16) -> Vec<u8> {
+    let lay = Layout::fit(cols, rows);
+    let cells = render::render(v.front_page(), &v.palette, lay);
+    let (w, h) = (cols as usize * 6, rows as usize * 12);
+    let mut img = vec![0u8; w * h * 3];
+    for (i, c) in cells.iter().enumerate() {
+        let cx = (lay.x as usize + i % lay.cols as usize) * 6;
+        let cy = (lay.y as usize + i / lay.cols as usize) * 12;
+        let bits = if c.ch == ' ' { 0 } else { c.ch as u32 - 0x2800 };
+        for py in 0..12 {
+            for px in 0..6 {
+                let (dc, dr) = (px / 3, py / 3);
+                let bit = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]][dc][dr];
+                let col = if bits & bit != 0 { c.fg } else { c.bg };
+                let o = ((cy + py) * w + cx + px) * 3;
+                img[o..o + 3].copy_from_slice(&col);
+            }
+        }
+    }
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.extend_from_slice(&img);
+    out
+}
+
+impl Host for DumpHost {
+    fn present(&mut self, v: &Video, frame_ms: u32) {
+        if self.n % self.every == 0 {
+            let p = self.dir.join(format!("frame_{:05}.ppm", self.n));
+            let out = match self.cells {
+                Some((c, r)) => braille_ppm(v, c, r),
+                None => {
+                    let mut out = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &px in v.front_page() {
+                        out.extend_from_slice(&v.palette[(px & 15) as usize]);
+                    }
+                    out
+                }
+            };
+            if let Err(e) = std::fs::write(&p, out) {
+                log::error!("{}: {e}", p.display());
+            }
+        }
+        self.ms += frame_ms as u64;
+        self.n += 1;
+    }
+    fn quit(&self) -> bool {
+        self.n >= self.limit
+    }
+    fn sound(&mut self, what: &str) {
+        log::debug!("[{} ms] {what}", self.ms);
+    }
+}
+
+struct TermHost {
+    term: ratatui::DefaultTerminal,
+    input: Input,
+    last: Instant,
+    quit: bool,
+    paused: bool,
+    /// stop by itself at this time (for recordings)
+    end: Option<Instant>,
+}
+
+impl TermHost {
+    fn draw(&mut self, v: &Video) {
+        let page = v.front_page();
+        let pal = v.palette;
+        let res = self.term.draw(|f| {
+            let area = f.area();
+            let lay = Layout::fit(area.width, area.height);
+            let cells = render::render(page, &pal, lay);
+            let buf = f.buffer_mut();
+            for (i, c) in cells.iter().enumerate() {
+                let x = lay.x + (i % lay.cols as usize) as u16;
+                let y = lay.y + (i / lay.cols as usize) as u16;
+                let [r, g, b] = c.fg;
+                let [br, bg, bb] = c.bg;
+                buf[(x, y)].set_char(c.ch).set_fg(Color::Rgb(r, g, b)).set_bg(Color::Rgb(br, bg, bb));
+            }
+        });
+        if let Err(e) = res {
+            log::error!("draw: {e}");
+            self.quit = true;
+        }
+    }
+
+    /// Read keys until `deadline`.
+    fn pump(&mut self, deadline: Instant) {
+        loop {
+            let now = Instant::now();
+            let wait = deadline.saturating_duration_since(now);
+            match event::poll(wait) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Key(k)) => self.input.key(k),
+                    Ok(Event::Resize(..)) => {
+                        let _ = self.term.clear();
+                    }
+                    _ => {}
+                },
+                Ok(false) => {}
+                Err(e) => {
+                    log::error!("input: {e}");
+                    self.quit = true;
+                }
+            }
+            for c in self.input.cmds.drain(..) {
+                log::info!("command {c:?}");
+                match c {
+                    Cmd::Quit => self.quit = true,
+                    Cmd::Pause => self.paused = !self.paused,
+                }
+            }
+            if self.end.is_some_and(|e| Instant::now() >= e) {
+                self.quit = true;
+            }
+            if self.quit || (Instant::now() >= deadline && !self.paused) {
+                return;
+            }
+        }
+    }
+}
+
+impl Host for TermHost {
+    fn present(&mut self, v: &Video, frame_ms: u32) {
+        self.draw(v);
+        let deadline = self.last + Duration::from_millis(frame_ms as u64);
+        self.pump(deadline);
+        self.last = Instant::now();
+    }
+    fn quit(&self) -> bool {
+        self.quit
+    }
+    fn sound(&mut self, what: &str) {
+        log::debug!("{what}");
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args()?;
+    let data = find_data(args.data.as_deref())?;
+    let mut vm = Vm::new(data, args.part, args.difficulty, &args.lang)?;
+
+    if let Some(dir) = args.dump {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut host = DumpHost { dir, every: args.every, n: 0, limit: args.frames, ms: 0, cells: args.cells };
+        while !host.quit() {
+            vm.setup_tasks()?;
+            vm.run_tasks(&mut host);
+        }
+        println!("{} frames, {:.1} s of game time", host.n, host.ms as f64 / 1000.0);
+        return Ok(());
+    }
+
+    let exact = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    let term = ratatui::init();
+    if exact {
+        let _ = execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+            )
+        );
+    }
+    log::info!("keys: {}", if exact { "exact (kitty protocol)" } else { "timing (press and repeat)" });
+    let mut host = TermHost { term, input: Input::new(exact), last: Instant::now(), quit: false, paused: false, end: args.seconds.map(|s| Instant::now() + Duration::from_secs(s)) };
+    let mut result = Ok(());
+    while !host.quit {
+        if let Err(e) = vm.setup_tasks() {
+            result = Err(e);
+            break;
+        }
+        vm.update_input(host.input.joy());
+        vm.run_tasks(&mut host);
+    }
+    if exact {
+        let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    ratatui::restore();
+    let _ = std::io::stdout().flush();
+    log::info!("{} frames shown", vm.frames);
+    result
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    if let Err(e) = run() {
+        eprintln!("another-rift: {e}");
+        std::process::exit(1);
+    }
+}

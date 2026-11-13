@@ -1,0 +1,8 @@
+/target
+*.log
+/out/
+# the player's own game files, never committed
+/data/
+/gog_another_world_*.sh
+/setup_another_world_*.exe
+/another_world_*.zip

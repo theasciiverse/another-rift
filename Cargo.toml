@@ -1,0 +1,19 @@
+[package]
+name = "another-rift"
+version = "0.1.0"
+edition = "2021"
+description = "Asciiverse engine for Eric Chahi's Another World (1991), drawn in Braille; plays the player's own copy of the game"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "another-rift"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.30"
+log = "0.4"
+env_logger = "0.11"
+flate2 = "1"
+
+[profile.release]
+debug = 1

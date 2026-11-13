@@ -1,0 +1,82 @@
+# Another Rift
+
+Asciiverse engine for Eric Chahi's Another World (1991), drawn in Braille.
+Rust + Ratatui. It runs the game's own bytecode and polygons, read from the
+player's copy of the 20th Anniversary Edition (GOG or Steam), the way
+ScummVM runs the games it supports. We ship our engine, never the game's data.
+
+**Status (2026-11-13):** 0.1.0, first working cut. The intro plays from
+start to end, the game carries on into the first level, and it takes input
+(Lester swims out of the pool and walks on). Text is drawn. No sound yet.
+The 100x30 preview is `asciiverse/another-rift.cast` (58 s of the intro).
+
+## Name
+
+Another World becomes Another Rift: the game's inciting event is a physics
+experiment that tears Lester Knight Chaykin into another dimension, a
+literal rift between worlds. Collision-checked clean in July 2026.
+
+## Source situation (checked 2026-11-13)
+
+The earlier note here said Chahi released the source. He did not.
+
+- The open engines are reverse-engineered: Gregory Montoir's raw/rawgl,
+  and Fabien Sanglard's bytecode interpreter (GPL-2.0-or-later). rawgl's
+  current repository has no licence file.
+- The game's data is Chahi's and still sold (20th Anniversary Edition).
+  Every open engine asks for the player's own data files.
+- So Another Rift is our own engine (GPL-3.0-or-later, compatible with the
+  references), and players point it at their own copy.
+
+
+## Data layout (20th Anniversary Edition, `data/game/`)
+
+- `DAT/FILEnnn.DAT`: the original resources, uncompressed, numbered as in
+  the 1991 memory list. Per part: palette, bytecode, polygons, plus the
+  shared polygon bank FILE017 (0x11). Intro is 23/24/25. The `*2011.*`
+  files are the remaster's own and unused.
+- `BGZ/filennn.bgz`: gzip'd 320x200 8-bit BMPs, the few screens the
+  original drew as bitmaps. `BGZ/Font_small.bgz`: the 8x8 font, a 16x16
+  grid of glyphs by character code (starting at code 0, not the space).
+- `TXT/Linux/<LANG>.txt`: strings, one per line, Latin-1, `\n` written
+  out; line i is string id `IDS[i]` in `src/text.rs`.
+- `OGG/`, `WGZ/`: music and sounds, for the sound pass.
+
+## Code
+
+- `src/resource.rs`: finds the data, loads parts and bitmaps
+- `src/vm.rs`: the bytecode machine (256 variables, 64 tasks, 27 opcodes)
+- `src/video.rs`: four 320x200 pages, palettes, the polygon filler, text
+- `src/text.rs`: strings and font
+- `src/render.rs`: page to Braille (4:3, majority colour per dot, the
+  two commonest colours per cell as background and raised dots)
+- `src/input.rs`: held keys (kitty protocol exact, else press and repeat)
+- `src/main.rs`: terminal front end, plus `--dump DIR` (frames as PPM,
+  `--cells 100x30` for the Braille view) for checking without a terminal
+
+Useful:
+
+```bash
+cargo run --release                                  # play (data/ found automatically)
+cargo run --release -- --part 16002                  # start at the first level
+cargo run --release -- --dump out/intro --frames 1600   # frames as images
+RUST_LOG=debug cargo run --release 2>play.log        # session log: keys, state every 25 frames
+```
+
+Recording the preview (hub/RECORDING.md):
+
+```bash
+TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 asciinema rec --headless \
+  --window-size 100x30 --idle-time-limit 2 --capture-env "TERM,COLORTERM,LANG" \
+  --title "Another Rift" --command "./target/release/another-rift --seconds 58" \
+  --overwrite asciiverse/another-rift.cast
+```
+
+## Next
+
+- Sound: the original's samples and music (or the edition's OGG/WGZ)
+- Text at small sizes: at 100x30 eight game pixels share two cells, so
+  text turns to dots; draw it as real terminal characters over the picture
+- Thin lines (the synchrotron ring) drop out under majority sampling
+- Gamepad, pause screen, save points (the game's own checkpoint codes)
+- Check the full game plays through
