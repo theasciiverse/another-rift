@@ -8,11 +8,14 @@
 //! that presents a page makes the game wait out its frame there.
 
 use crate::resource::{Data, Part};
+use crate::sound::Cue;
 use crate::text::Text;
 use crate::video::{Pt, Video};
 
 pub const VAR_SCREEN_NUM: usize = 0x67;
 pub const VAR_DIFFICULTY: usize = 0xBF;
+/// 1 when the 20th Anniversary Edition's remastered sounds play
+pub const VAR_REMASTERED_AUDIO: usize = 0xDE;
 pub const VAR_HERO_POS_UP_DOWN: usize = 0xE5;
 pub const VAR_SCROLL_Y: usize = 0xF9;
 pub const VAR_HERO_ACTION: usize = 0xFA;
@@ -43,8 +46,8 @@ pub trait Host {
     fn present(&mut self, video: &Video, frame_ms: u32);
     /// Leave the task loop at once (the player quit).
     fn quit(&self) -> bool;
-    /// A sound or music cue (not played yet; logged).
-    fn sound(&mut self, _what: &str) {}
+    /// A sound or music cue.
+    fn sound(&mut self, _cue: Cue) {}
 }
 
 pub struct Vm {
@@ -63,10 +66,14 @@ pub struct Vm {
     /// instructions run this frame, a guard against a runaway task
     steps: u64,
     pub frames: u64,
+    /// the remastered audio of the 20th Anniversary Edition (variable 0xDE)
+    pub remastered_audio: bool,
+    /// a part started: stop every sound before its first frame
+    stop_sound: bool,
 }
 
 impl Vm {
-    pub fn new(data: Data, start: u16, difficulty: i16, lang: &str) -> Result<Vm, String> {
+    pub fn new(data: Data, start: u16, difficulty: i16, lang: &str, remastered_audio: bool) -> Result<Vm, String> {
         let part = data.load_part(start)?;
         let text = Text::load(data.root(), lang);
         let mut vm = Vm {
@@ -84,6 +91,8 @@ impl Vm {
             text,
             steps: 0,
             frames: 0,
+            remastered_audio,
+            stop_sound: false,
         };
         vm.vars[VAR_DIFFICULTY] = difficulty;
         vm.restart(start)?;
@@ -98,6 +107,8 @@ impl Vm {
         self.state = [[0; TASKS]; 2];
         self.pc[0][0] = 0;
         self.screen_num = -1;
+        self.vars[VAR_REMASTERED_AUDIO] = self.remastered_audio as i16;
+        self.stop_sound = true;
         log::info!("start part {id}");
         Ok(())
     }
@@ -163,6 +174,9 @@ impl Vm {
     }
 
     pub fn run_tasks(&mut self, host: &mut dyn Host) {
+        if std::mem::take(&mut self.stop_sound) {
+            host.sound(Cue::StopAll);
+        }
         for i in 0..TASKS {
             if host.quit() {
                 return;
@@ -388,7 +402,7 @@ impl Vm {
             0x18 => {
                 let res = self.word();
                 let (freq, vol, ch) = (self.byte(), self.byte(), self.byte());
-                host.sound(&format!("sound {res} freq {freq} vol {vol} channel {ch}"));
+                host.sound(Cue::Sound { res, freq, vol, channel: ch });
             }
             0x19 => {
                 let num = self.word();
@@ -397,7 +411,7 @@ impl Vm {
             0x1A => {
                 let res = self.word();
                 let (delay, pos) = (self.word(), self.byte());
-                host.sound(&format!("music {res} delay {delay} pos {pos}"));
+                host.sound(Cue::Music { res, delay, pos });
             }
             _ => {
                 log::error!("unknown opcode {op:#x} at {at:#x}; stopping the task");
@@ -455,7 +469,7 @@ impl Vm {
         if num > 16000 {
             self.next_part = num;
         } else if num == 0 {
-            host.sound("stop all");
+            host.sound(Cue::StopAll);
         } else if num >= 2000 {
             // remastered extras of the 20th Anniversary Edition
             log::debug!("resource {num} skipped (remastered extra)");

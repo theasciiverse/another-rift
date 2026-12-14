@@ -8,6 +8,7 @@ mod install;
 mod mosaic;
 mod render;
 mod resource;
+mod sound;
 mod text;
 mod video;
 mod vm;
@@ -18,6 +19,7 @@ use ratatui::crossterm::{execute, terminal};
 use ratatui::style::Color;
 use render::Layout;
 use resource::Data;
+use sound::{Cue, Sound, Track};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,8 +27,9 @@ use video::{Video, H, W};
 use vm::{Host, Vm};
 
 const USAGE: &str = "usage: another-rift [--data DIR] [--part 16001..16009 [--pos N]] [--difficulty 0|1|2] [--lang en|fr|de|es|it] [--seconds N]
-       another-rift --dump DIR --frames N [--every K] [--cells COLSxROWS]
-           (frames as PPM images, no terminal; --cells draws the picture as a terminal shows it, Mosaic or Braille as --picture says)
+       another-rift --dump DIR --frames N [--every K] [--cells COLSxROWS] [--wav FILE]
+           (frames as PPM images, no terminal; --cells draws the picture as a terminal shows it, Mosaic or Braille as --picture says;
+            --wav writes the sound of those frames, in step with them)
 
 The game data is your own 20th Anniversary Edition (GOG or Steam). It is
 found through --data, $ANOTHER_RIFT_DATA, ./data, ~/.local/share/another-rift,
@@ -37,6 +40,9 @@ and where GOG and Steam install the game.
            .exe with innoextract) into ~/.local/share/another-rift
 
 --picture mosaic|braille   how the picture is drawn (default mosaic; V switches)
+--sound remastered|original|off
+                           the edition's remastered sound and music (default),
+                           the 1991 sounds, or none
 
 Keys: arrows (or WASD) move, Space or Enter is the button, V switches the
 picture, P pauses, Q or Esc quits.";
@@ -53,10 +59,13 @@ struct Args {
     seconds: Option<u64>,
     /// checkpoint within the part (the game's variable 0), as its codes use
     pos: Option<i16>,
+    /// None: no sound
+    sound: Option<Track>,
+    wav: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { data: None, part: resource::PART_INTRO, difficulty: 1, lang: "en".into(), dump: None, frames: 600, every: 1, cells: None, seconds: None, pos: None };
+    let mut a = Args { data: None, part: resource::PART_INTRO, difficulty: 1, lang: "en".into(), dump: None, frames: 600, every: 1, cells: None, seconds: None, pos: None, sound: Some(Track::Remastered), wav: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -84,6 +93,13 @@ fn parse_args() -> Result<Args, String> {
                 "braille" => render::set_mosaic(false),
                 _ => return Err("--picture takes mosaic or braille".into()),
             },
+            "--sound" => a.sound = match val("--sound")?.as_str() {
+                "remastered" => Some(Track::Remastered),
+                "original" => Some(Track::Original),
+                "off" => None,
+                _ => return Err("--sound takes remastered, original or off".into()),
+            },
+            "--wav" => a.wav = Some(PathBuf::from(val("--wav")?)),
             "--seconds" => a.seconds = Some(val("--seconds")?.parse().map_err(|_| "--seconds takes a number")?),
             "--cells" => {
                 let v = val("--cells")?;
@@ -148,6 +164,33 @@ struct DumpHost {
     /// game time in milliseconds, from the frame lengths
     ms: u64,
     cells: Option<(u16, u16)>,
+    /// with --wav: the sound, rendered frame by frame into `pcm`
+    sound: Option<Sound>,
+    pcm: Vec<f32>,
+    /// output frames owed, carried between game frames (44.1 per ms)
+    owed: f64,
+}
+
+/// 16-bit stereo WAV at the mixer's rate.
+fn write_wav(path: &Path, pcm: &[f32]) -> std::io::Result<()> {
+    let n = (pcm.len() * 2) as u32;
+    let mut b = Vec::with_capacity(44 + n as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + n).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&sound::RATE.to_le_bytes());
+    b.extend_from_slice(&(sound::RATE * 4).to_le_bytes());
+    b.extend_from_slice(&4u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&n.to_le_bytes());
+    for &s in pcm {
+        b.extend_from_slice(&((s * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, b)
 }
 
 /// The Braille view as an image, the way a terminal shows it: cells of
@@ -209,6 +252,14 @@ impl Host for DumpHost {
             }
         }
         self.ms += frame_ms as u64;
+        if let Some(snd) = self.sound.as_ref() {
+            self.owed += frame_ms as f64 * sound::RATE as f64 / 1000.0;
+            let n = self.owed as usize;
+            self.owed -= n as f64;
+            let at = self.pcm.len();
+            self.pcm.resize(at + n * 2, 0.0);
+            snd.mixer.lock().unwrap().render(&mut self.pcm[at..]);
+        }
         if self.n % self.every == 0 {
             // ffmpeg concat list: each kept frame with how long it shows
             let line = format!("file 'frame_{:05}.ppm'\nduration {:.3}\n", self.n, (frame_ms.max(1) as u64 * self.every) as f64 / 1000.0);
@@ -222,8 +273,11 @@ impl Host for DumpHost {
     fn quit(&self) -> bool {
         self.n >= self.limit
     }
-    fn sound(&mut self, what: &str) {
-        log::debug!("[{} ms] {what}", self.ms);
+    fn sound(&mut self, cue: Cue) {
+        log::debug!("[{} ms] {cue:?}", self.ms);
+        if let Some(s) = self.sound.as_mut() {
+            s.cue(cue);
+        }
     }
 }
 
@@ -235,6 +289,9 @@ struct TermHost {
     paused: bool,
     /// stop by itself at this time (for recordings)
     end: Option<Instant>,
+    sound: Option<Sound>,
+    /// the sound device; dropping it ends the sound
+    _device: Option<rodio::MixerDeviceSink>,
 }
 
 impl TermHost {
@@ -283,7 +340,12 @@ impl TermHost {
                 log::info!("command {c:?}");
                 match c {
                     Cmd::Quit => self.quit = true,
-                    Cmd::Pause => self.paused = !self.paused,
+                    Cmd::Pause => {
+                        self.paused = !self.paused;
+                        if let Some(s) = self.sound.as_ref() {
+                            s.mixer.lock().unwrap().paused = self.paused;
+                        }
+                    }
                     Cmd::Picture => {
                         render::set_mosaic(!render::mosaic());
                         let _ = self.term.clear();
@@ -310,30 +372,45 @@ impl Host for TermHost {
     fn quit(&self) -> bool {
         self.quit
     }
-    fn sound(&mut self, what: &str) {
-        log::debug!("{what}");
+    fn sound(&mut self, cue: Cue) {
+        log::debug!("{cue:?}");
+        if let Some(s) = self.sound.as_mut() {
+            s.cue(cue);
+        }
     }
 }
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let data = find_data(args.data.as_deref())?;
-    let mut vm = Vm::new(data, args.part, args.difficulty, &args.lang)?;
+    let root = data.root().to_path_buf();
+    let remastered = args.sound != Some(Track::Original);
+    let mut vm = Vm::new(data, args.part, args.difficulty, &args.lang, remastered)?;
     if let Some(p) = args.pos {
         vm.vars[0] = p;
     }
 
     if let Some(dir) = args.dump {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut host = DumpHost { dir, every: args.every, n: 0, limit: args.frames, ms: 0, cells: args.cells };
+        let sound = match (&args.wav, args.sound) {
+            (Some(_), Some(t)) => Some(Sound::new(&root, t)),
+            _ => None,
+        };
+        let mut host = DumpHost { dir, every: args.every, n: 0, limit: args.frames, ms: 0, cells: args.cells, sound, pcm: Vec::new(), owed: 0.0 };
         while !host.quit() {
             vm.setup_tasks()?;
             vm.run_tasks(&mut host);
+        }
+        if let (Some(w), Some(_)) = (&args.wav, host.sound.as_ref()) {
+            write_wav(w, &host.pcm).map_err(|e| format!("{}: {e}", w.display()))?;
         }
         println!("{} frames, {:.1} s of game time", host.n, host.ms as f64 / 1000.0);
         return Ok(());
     }
 
+    // the device first, so nothing it prints lands on the picture
+    let sound = args.sound.map(|t| Sound::new(&root, t));
+    let device = sound.as_ref().and_then(|s| sound::open_device(s.mixer.clone()));
     let exact = terminal::supports_keyboard_enhancement().unwrap_or(false);
     let term = ratatui::init();
     if exact {
@@ -345,7 +422,16 @@ fn run() -> Result<(), String> {
         );
     }
     log::info!("keys: {}", if exact { "exact (kitty protocol)" } else { "timing (press and repeat)" });
-    let mut host = TermHost { term, input: Input::new(exact), last: Instant::now(), quit: false, paused: false, end: args.seconds.map(|s| Instant::now() + Duration::from_secs(s)) };
+    let mut host = TermHost {
+        term,
+        input: Input::new(exact),
+        last: Instant::now(),
+        quit: false,
+        paused: false,
+        end: args.seconds.map(|s| Instant::now() + Duration::from_secs(s)),
+        sound,
+        _device: device,
+    };
     let mut result = Ok(());
     while !host.quit {
         if let Err(e) = vm.setup_tasks() {

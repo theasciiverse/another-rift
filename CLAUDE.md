@@ -8,7 +8,8 @@ ScummVM runs the games it supports. We ship our engine, never the game's data.
 
 **Status (2026-11-13):** 0.1.0, first working cut. The intro plays from
 start to end, the game carries on into the first level, and it takes input
-(Lester swims out of the pool and walks on). Text is drawn. No sound yet.
+(Lester swims out of the pool and walks on). Text is drawn. Sound and
+music since 2026-12-14 (`src/sound.rs`).
 The 100x30 preview is `asciiverse/another-rift.cast` (58 s of the intro).
 
 ## Name
@@ -41,7 +42,12 @@ The earlier note here said Chahi released the source. He did not.
   grid of glyphs by character code (starting at code 0, not the space).
 - `TXT/Linux/<LANG>.txt`: strings, one per line, Latin-1, `\n` written
   out; line i is string id `IDS[i]` in `src/text.rs`.
-- `OGG/`, `WGZ/`: music and sounds, for the sound pass.
+- `WGZ/fileNNN.wgz`: gzip'd WAVs by sound resource number, the
+  remastered sounds (some long 44.1 kHz stereo recordings with extra
+  chunks before `data`; `B` endings and `-EX-`/`-IN-`/`-GR-` variants);
+  `WGZ/original/`: the 1991 samples (8-bit mono, 9943 Hz).
+- `OGG/`: music. `Intro_20th.ogg` and the ambient `amb5001` to `amb5011`
+  (remastered); `original/intro.ogg` and `original/ending.ogg`.
 
 ## Code
 
@@ -65,6 +71,19 @@ The earlier note here said Chahi released the source. He did not.
   GOG's installer: 78 MB, under a second), the Windows .exe through
   innoextract when on the PATH. The Steam search is untested (no Steam
   copy here). `--part N --pos C` starts at a checkpoint (variable 0)
+- `src/sound.rs`: the bytecode's sound cues (opcode 0x18 a sample on one
+  of four channels with a pitch index and volume, 0x1A music, resource 0
+  stop all) mixed to 44.1 kHz stereo and played through rodio. Pitch from
+  the Amiga period table (the edition starts one lower and skips 170),
+  the edition's file names, loops and variants as rawgl documents them.
+  `--sound remastered` (default, as the edition), `original`, `off`; the
+  VM sets variable 0xDE to match at each part start, as the edition does,
+  and the remastered scripts then ask for other sounds and the ambient
+  music (5000 stops it). Music numbers with no file in the edition
+  (4000, 4001, 4025) play nothing, as in rawgl. P pauses the sound too.
+  `--dump DIR --wav FILE` renders the sound in step with the frames:
+  `asciiverse/another-rift-intro-sound.mp4` (the intro in Mosaic at
+  128x40 with its sound, 102 s) was made that way with ffmpeg concat
 - `src/input.rs`: held keys (kitty protocol exact, else press and repeat)
 - `src/main.rs`: terminal front end, plus `--dump DIR` (frames as PPM,
   `--cells 100x30` for the Braille view) for checking without a terminal
@@ -89,7 +108,8 @@ TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 asciinema rec --headless \
 
 ## Next
 
-- Sound: the original's samples and music (or the edition's OGG/WGZ)
+- Sound: listen through the whole game; the volume balance between music
+  (`MUSIC_GAIN`) and effects is set by measurement only so far
 - Text at small sizes: at 100x30 eight game pixels share two cells, so
   text turns to dots; draw it as real terminal characters over the picture
 - Thin lines (the synchrotron ring) drop out under majority sampling in
