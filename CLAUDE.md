@@ -58,6 +58,13 @@ The earlier note here said Chahi released the source. He did not.
   dithering turns into zigzags. Braille: majority colour per dot, the two
   commonest colours as background and raised dots. `--picture` picks one,
   V switches while playing; `--dump --cells` always draws Braille
+- `src/install.rs`: finding the player's copy (own folder, then GOG and
+  Steam install places, Steam's other libraries from libraryfolders.vdf,
+  folders named Another World, four levels down) and `--install FILE`:
+  GOG's Linux .sh unpacked with the zip crate (2026-12-14, checked on
+  GOG's installer: 78 MB, under a second), the Windows .exe through
+  innoextract when on the PATH. The Steam search is untested (no Steam
+  copy here). `--part N --pos C` starts at a checkpoint (variable 0)
 - `src/input.rs`: held keys (kitty protocol exact, else press and repeat)
 - `src/main.rs`: terminal front end, plus `--dump DIR` (frames as PPM,
   `--cells 100x30` for the Braille view) for checking without a terminal
