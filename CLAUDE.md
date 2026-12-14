@@ -1,6 +1,7 @@
 # Another Rift
 
-Asciiverse engine for Eric Chahi's Another World (1991), drawn in Braille.
+Asciiverse engine for Eric Chahi's Another World (1991), drawn in Mosaic
+(or Braille, V switches).
 Rust + Ratatui. It runs the game's own bytecode and polygons, read from the
 player's copy of the 20th Anniversary Edition (GOG or Steam), the way
 ScummVM runs the games it supports. We ship our engine, never the game's data.
@@ -48,8 +49,15 @@ The earlier note here said Chahi released the source. He did not.
 - `src/vm.rs`: the bytecode machine (256 variables, 64 tasks, 27 opcodes)
 - `src/video.rs`: four 320x200 pages, palettes, the polygon filler, text
 - `src/text.rs`: strings and font
-- `src/render.rs`: page to Braille (4:3, majority colour per dot, the
-  two commonest colours per cell as background and raised dots)
+- `src/render.rs`: the page into cells, 4:3. Mosaic (default, 2026-12-14):
+  4x6 samples a cell, majority colour per sample, matched by
+  `src/mosaic.rs` (shared with Terminal Orbit) against blocks, thin bars,
+  quadrants, sextants and the diagonal wedges of Symbols for Legacy
+  Computing, two colours, rows over threads (2.8 ms at 186x70). A wedge
+  must clearly beat the best plain shape (`SLANT_KEEP`), else the game's
+  dithering turns into zigzags. Braille: majority colour per dot, the two
+  commonest colours as background and raised dots. `--picture` picks one,
+  V switches while playing; `--dump --cells` always draws Braille
 - `src/input.rs`: held keys (kitty protocol exact, else press and repeat)
 - `src/main.rs`: terminal front end, plus `--dump DIR` (frames as PPM,
   `--cells 100x30` for the Braille view) for checking without a terminal

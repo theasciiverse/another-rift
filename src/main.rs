@@ -4,6 +4,7 @@
 //! from the player's copy of the 20th Anniversary Edition.
 
 mod input;
+mod mosaic;
 mod render;
 mod resource;
 mod text;
@@ -29,7 +30,10 @@ const USAGE: &str = "usage: another-rift [--data DIR] [--part 16001..16009] [--d
 The game data is the 20th Anniversary Edition's `game` folder. It is found
 through --data, $ANOTHER_RIFT_DATA, ./data, or ~/.local/share/another-rift.
 
-Keys: arrows (or WASD) move, Space or Enter is the button, P pauses, Q or Esc quits.";
+--picture mosaic|braille   how the picture is drawn (default mosaic; V switches)
+
+Keys: arrows (or WASD) move, Space or Enter is the button, V switches the
+picture, P pauses, Q or Esc quits.";
 
 struct Args {
     data: Option<PathBuf>,
@@ -56,6 +60,11 @@ fn parse_args() -> Result<Args, String> {
             "--dump" => a.dump = Some(PathBuf::from(val("--dump")?)),
             "--frames" => a.frames = val("--frames")?.parse().map_err(|_| "--frames takes a number")?,
             "--every" => a.every = val("--every")?.parse::<u64>().map_err(|_| "--every takes a number")?.max(1),
+            "--picture" => match val("--picture")?.as_str() {
+                "mosaic" => render::set_mosaic(true),
+                "braille" => render::set_mosaic(false),
+                _ => return Err("--picture takes mosaic or braille".into()),
+            },
             "--seconds" => a.seconds = Some(val("--seconds")?.parse().map_err(|_| "--seconds takes a number")?),
             "--cells" => {
                 let v = val("--cells")?;
@@ -120,7 +129,7 @@ fn braille_ppm(v: &Video, cols: u16, rows: u16) -> Vec<u8> {
     const CW: usize = 10;
     const CH: usize = 20;
     let lay = Layout::fit(cols, rows);
-    let cells = render::render(v.front_page(), &v.palette, lay);
+    let cells = render::render_braille(v.front_page(), &v.palette, lay);
     let (w, h) = (cols as usize * CW, rows as usize * CH);
     let mut img = vec![0u8; w * h * 3];
     for (i, c) in cells.iter().enumerate() {
@@ -239,6 +248,10 @@ impl TermHost {
                 match c {
                     Cmd::Quit => self.quit = true,
                     Cmd::Pause => self.paused = !self.paused,
+                    Cmd::Picture => {
+                        render::set_mosaic(!render::mosaic());
+                        let _ = self.term.clear();
+                    }
                 }
             }
             if self.end.is_some_and(|e| Instant::now() >= e) {

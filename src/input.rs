@@ -52,6 +52,8 @@ impl Hold {
 pub enum Cmd {
     Quit,
     Pause,
+    /// V: Mosaic or Braille
+    Picture,
 }
 
 pub struct Input {
@@ -99,6 +101,12 @@ impl Input {
             KeyCode::Char('p') => {
                 if k.kind == KeyEventKind::Press {
                     self.cmds.push(Cmd::Pause);
+                }
+                return;
+            }
+            KeyCode::Char('v') => {
+                if k.kind == KeyEventKind::Press {
+                    self.cmds.push(Cmd::Picture);
                 }
                 return;
             }
