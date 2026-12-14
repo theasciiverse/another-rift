@@ -167,6 +167,46 @@ pub fn glyphs() -> &'static [Glyph] {
     })
 }
 
+/// Whether point (x, y) of a cell (both 0 to 1, y down) is in the
+/// foreground of `ch`, by the character's own geometry: for drawing frames
+/// as a terminal shows them.
+pub fn covers(ch: char, x: f64, y: f64) -> bool {
+    let c = ch as u32;
+    match ch {
+        ' ' => false,
+        '█' => true,
+        '▀' => y < 0.5,
+        '▔' => y < 0.125,
+        '▕' => x >= 0.875,
+        '\u{2581}'..='\u{2588}' => y >= 1.0 - (c - 0x2580) as f64 / 8.0,
+        '\u{2589}'..='\u{258F}' => x < (0x2590 - c) as f64 / 8.0,
+        '▐' => x >= 0.5,
+        '\u{2596}'..='\u{259F}' => {
+            const Q: [u8; 10] = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
+            Q[(c - 0x2596) as usize] & (1 << ((y >= 0.5) as u8 * 2 + (x >= 0.5) as u8)) != 0
+        }
+        '\u{1FB00}'..='\u{1FB3B}' => {
+            let mut m = c - 0x1FB00 + 1;
+            if m >= 21 { m += 1; }
+            if m >= 42 { m += 1; }
+            let bit = ((y * 3.0) as u32).min(2) * 2 + (x >= 0.5) as u32;
+            m & (1 << bit) != 0
+        }
+        '\u{1FB3C}'..='\u{1FB67}' => {
+            let (corner, a, b) = WEDGES[(c - 0x1FB3C) as usize];
+            let (k, a, b) = (point(corner), point(a), point(b));
+            side(a, b, (x, y)) * side(a, b, k).signum() > 0.0
+        }
+        '\u{1FB6C}'..='\u{1FB6F}' => {
+            let tri = [((0.0, 0.0), (0.0, 1.0)), ((0.0, 0.0), (1.0, 0.0)),
+                       ((1.0, 0.0), (1.0, 1.0)), ((0.0, 1.0), (1.0, 1.0))];
+            let (a, b) = tri[(c - 0x1FB6C) as usize];
+            in_triangle((x, y), a, b, (0.5, 0.5))
+        }
+        _ => false,
+    }
+}
+
 /// The best character and its two colours for a fully covered cell, samples
 /// row by row. Each split of the samples is scored by how far they lie from
 /// the mean colour of their own side (least squares); the lower, the better.
@@ -231,6 +271,22 @@ pub fn best(s: &[(u8, u8, u8); N]) -> (char, (u8, u8, u8), (u8, u8, u8)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_shapes_match_their_samples() {
+        // every glyph's geometry, sampled at the sample centres, is its mask
+        for g in glyphs() {
+            let mut m = 0u32;
+            for r in 0..SY {
+                for c in 0..SX {
+                    let (x, y) = ((c as f64 + 0.5) / SX as f64, (r as f64 + 0.5) / SY as f64);
+                    if covers(g.ch, x, y) { m |= 1 << (r * SX + c); }
+                }
+            }
+            let diff = (m ^ g.mask).count_ones();
+            assert!(diff <= 2, "{} {:024b} vs {:024b}", g.ch, m, g.mask);
+        }
+    }
 
     #[test]
     fn every_shape_is_distinct_and_known() {

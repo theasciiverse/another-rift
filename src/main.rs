@@ -26,7 +26,7 @@ use vm::{Host, Vm};
 
 const USAGE: &str = "usage: another-rift [--data DIR] [--part 16001..16009 [--pos N]] [--difficulty 0|1|2] [--lang en|fr|de|es|it] [--seconds N]
        another-rift --dump DIR --frames N [--every K] [--cells COLSxROWS]
-           (frames as PPM images, no terminal; --cells draws the Braille view instead)
+           (frames as PPM images, no terminal; --cells draws the picture as a terminal shows it, Mosaic or Braille as --picture says)
 
 The game data is your own 20th Anniversary Edition (GOG or Steam). It is
 found through --data, $ANOTHER_RIFT_DATA, ./data, ~/.local/share/another-rift,
@@ -157,15 +157,23 @@ fn braille_ppm(v: &Video, cols: u16, rows: u16) -> Vec<u8> {
     const CW: usize = 10;
     const CH: usize = 20;
     let lay = Layout::fit(cols, rows);
-    let cells = render::render_braille(v.front_page(), &v.palette, lay);
+    let mosaic = render::mosaic();
+    let cells = render::render(v.front_page(), &v.palette, lay);
     let (w, h) = (cols as usize * CW, rows as usize * CH);
     let mut img = vec![0u8; w * h * 3];
     for (i, c) in cells.iter().enumerate() {
         let cx = (lay.x as usize + i % lay.cols as usize) * CW;
         let cy = (lay.y as usize + i / lay.cols as usize) * CH;
-        let bits = if c.ch == ' ' { 0 } else { c.ch as u32 - 0x2800 };
+        let bits = if c.ch == ' ' || mosaic { 0 } else { c.ch as u32 - 0x2800 };
         for py in 0..CH {
             for px in 0..CW {
+                if mosaic {
+                    let (x, y) = ((px as f64 + 0.5) / CW as f64, (py as f64 + 0.5) / CH as f64);
+                    let col = if mosaic::covers(c.ch, x, y) { c.fg } else { c.bg };
+                    let o = ((cy + py) * w + cx + px) * 3;
+                    img[o..o + 3].copy_from_slice(&col);
+                    continue;
+                }
                 let (dc, dr) = (px / 5, py / 5);
                 let bit = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]][dc][dr];
                 // distance from the dot's centre, in tenths of a pixel

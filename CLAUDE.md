@@ -57,7 +57,7 @@ The earlier note here said Chahi released the source. He did not.
   must clearly beat the best plain shape (`SLANT_KEEP`), else the game's
   dithering turns into zigzags. Braille: majority colour per dot, the two
   commonest colours as background and raised dots. `--picture` picks one,
-  V switches while playing; `--dump --cells` always draws Braille
+  V switches while playing; `--dump --cells` draws the chosen picture as a terminal shows it (Mosaic by its geometry, `mosaic::covers`)
 - `src/install.rs`: finding the player's copy (own folder, then GOG and
   Steam install places, Steam's other libraries from libraryfolders.vdf,
   folders named Another World, four levels down) and `--install FILE`:
