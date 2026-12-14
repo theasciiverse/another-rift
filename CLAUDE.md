@@ -85,6 +85,7 @@ TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 asciinema rec --headless \
 - Sound: the original's samples and music (or the edition's OGG/WGZ)
 - Text at small sizes: at 100x30 eight game pixels share two cells, so
   text turns to dots; draw it as real terminal characters over the picture
-- Thin lines (the synchrotron ring) drop out under majority sampling
+- Thin lines (the synchrotron ring) drop out under majority sampling in
+  Braille; Mosaic draws the ring whole
 - Gamepad, pause screen, save points (the game's own checkpoint codes)
 - Check the full game plays through
