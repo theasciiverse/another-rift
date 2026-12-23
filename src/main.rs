@@ -1,4 +1,4 @@
-//! Another Rift: Eric Chahi's Another World (1991) in Braille.
+//! Another Rift: Eric Chahi's Another World (1991) in the terminal.
 //!
 //! A new engine for the game's own bytecode and polygons, which it reads
 //! from the player's copy of the 20th Anniversary Edition.
@@ -8,6 +8,7 @@ mod install;
 mod mosaic;
 mod render;
 mod resource;
+mod setup;
 mod sound;
 mod text;
 mod video;
@@ -20,7 +21,7 @@ use ratatui::style::Color;
 use render::Layout;
 use resource::Data;
 use sound::{Cue, Sound, Track};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use video::{Video, H, W};
@@ -33,7 +34,8 @@ const USAGE: &str = "usage: another-rift [--data DIR] [--part 16001..16009 [--po
 
 The game data is your own 20th Anniversary Edition (GOG or Steam). It is
 found through --data, $ANOTHER_RIFT_DATA, ./data, ~/.local/share/another-rift,
-and where GOG and Steam install the game.
+and where GOG and Steam install the game. Without it, the first screen asks
+for it.
 
        another-rift --install FILE
            unpack the game from GOG's installer (the Linux .sh, or the Windows
@@ -131,9 +133,8 @@ fn find_data(arg: Option<&Path>) -> Result<Data, String> {
             dirs.push(p.join("data"));
         }
     }
-    if let Some(s) = install::own_dir() {
-        dirs.push(s);
-    }
+    dirs.extend(install::own_dir());
+    dirs.extend(install::remembered());
     for d in dirs {
         match Data::open(&d) {
             Ok(data) => return Ok(data),
@@ -382,7 +383,19 @@ impl Host for TermHost {
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
-    let data = find_data(args.data.as_deref())?;
+    let interactive = args.data.is_none() && args.dump.is_none() && std::io::stdout().is_terminal();
+    let data = match find_data(args.data.as_deref()) {
+        Ok(d) => d,
+        // no copy of the game yet: say so on screen and take it there
+        Err(e) if interactive => {
+            log::info!("{e}");
+            match setup::run()? {
+                Some(root) => Data::open(&root)?,
+                None => return Ok(()),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let root = data.root().to_path_buf();
     let remastered = args.sound != Some(Track::Original);
     let mut vm = Vm::new(data, args.part, args.difficulty, &args.lang, remastered)?;

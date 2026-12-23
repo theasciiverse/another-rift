@@ -27,6 +27,65 @@ pub fn own_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/another-rift"))
 }
 
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+/// Where a game folder outside our own is remembered: one line, its path.
+fn pointer() -> Option<PathBuf> {
+    own_dir().map(|d| d.join("game-folder.txt"))
+}
+
+/// The game folder the player gave on the first screen, if any.
+pub fn remembered() -> Option<PathBuf> {
+    let t = fs::read_to_string(pointer()?).ok()?;
+    Some(PathBuf::from(t.trim_end_matches(['\r', '\n']))).filter(|p| !p.as_os_str().is_empty())
+}
+
+/// The installed game: our own folder, the remembered one, then the places
+/// GOG and Steam use.
+pub fn find_installed() -> Option<PathBuf> {
+    own_dir().into_iter().chain(remembered()).chain(store_dirs()).find_map(|d| find_root(&d, 4))
+}
+
+/// GOG installers of the game in the usual download places, the Linux ones
+/// (which need nothing else to unpack) first.
+pub fn installers() -> Vec<PathBuf> {
+    let Some(h) = home() else { return Vec::new() };
+    let mut out: Vec<(bool, PathBuf)> = Vec::new();
+    for dir in [h.join("Downloads"), h.join("Desktop"), h] {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            let exe = n.ends_with(".exe");
+            if n.contains("another_world") && (exe || n.ends_with(".sh")) && e.path().is_file() {
+                out.push((exe, e.path()));
+            }
+        }
+    }
+    out.sort();
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// What the player gave on the first screen: an installer is unpacked, a
+/// folder with the game in it is remembered.
+pub fn add(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return install(path);
+    }
+    if !path.is_dir() {
+        return Err(format!("{}: no such file or folder", path.display()));
+    }
+    let root = find_root(path, 4).ok_or_else(|| format!("no Another World, 20th Anniversary Edition, in {}", path.display()))?;
+    let root = root.canonicalize().unwrap_or(root);
+    let p = pointer().ok_or("no home folder to remember it in")?;
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    fs::write(&p, format!("{}\n", root.display())).map_err(|e| format!("{}: {e}", p.display()))?;
+    log::info!("game folder {} remembered in {}", root.display(), p.display());
+    Ok(root)
+}
+
 /// The folder holding DAT/FILE024.DAT at or below `dir`, at most `depth`
 /// levels down.
 pub fn find_root(dir: &Path, depth: u32) -> Option<PathBuf> {
@@ -118,6 +177,12 @@ pub fn install(file: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// Puts a finished unpack in place of `dest`.
+fn swap_in(from: &Path, dest: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(dest);
+    fs::rename(from, dest).map_err(|e| format!("{}: {e}", dest.display()))
+}
+
 /// GOG's Linux installer: a zip after a shell script. The game folder is
 /// the one holding DAT/FILE024.DAT (data/noarch/game/game/ in GOG's).
 fn install_zip(file: &Path, dest: &Path) -> Result<(), String> {
@@ -127,6 +192,9 @@ fn install_zip(file: &Path, dest: &Path) -> Result<(), String> {
         .filter_map(|i| zip.name_for_index(i).and_then(|n| n.ok()).map(|n| n.to_string()))
         .find_map(|n: String| n.strip_suffix(MARK).map(|p| p.to_string()))
         .ok_or_else(|| format!("{}: no Another World game folder inside (looked for {MARK})", file.display()))?;
+    // unpacked beside, then moved in: a full disk halfway leaves no half game
+    let tmp = dest.with_file_name("unpack.tmp");
+    let _ = fs::remove_dir_all(&tmp);
     let mut count = 0;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
@@ -136,7 +204,7 @@ fn install_zip(file: &Path, dest: &Path) -> Result<(), String> {
         if entry.is_dir() || rel.as_os_str().is_empty() {
             continue;
         }
-        let out = dest.join(&rel);
+        let out = tmp.join(&rel);
         if let Some(p) = out.parent() {
             fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
@@ -144,6 +212,7 @@ fn install_zip(file: &Path, dest: &Path) -> Result<(), String> {
         io::copy(&mut entry, &mut w).map_err(|e| format!("{}: {e}", out.display()))?;
         count += 1;
     }
+    swap_in(&tmp, dest)?;
     log::info!("installed {count} files from {} into {}", file.display(), dest.display());
     Ok(())
 }
@@ -158,17 +227,16 @@ fn install_inno(file: &Path, dest: &Path) -> Result<(), String> {
         .arg("--output-dir")
         .arg(&tmp)
         .arg(file)
-        .status()
+        .output()
         .map_err(|_| "GOG's Windows installer needs innoextract (https://constexpr.org/innoextract/); \
                       or give the Linux installer (.sh), or the installed game folder with --data"
             .to_string())?;
-    if !st.success() {
+    if !st.status.success() {
+        log::warn!("innoextract: {}", String::from_utf8_lossy(&st.stderr));
         return Err(format!("innoextract could not unpack {}", file.display()));
     }
     let root = find_root(&tmp, 4).ok_or("no Another World game folder in the installer")?;
-    let _ = fs::remove_dir_all(dest);
-    fs::create_dir_all(dest.parent().unwrap_or(dest)).map_err(|e| e.to_string())?;
-    fs::rename(&root, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    swap_in(&root, dest)?;
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
@@ -185,6 +253,31 @@ mod tests {
         fs::write(g.join(MARK), b"x").unwrap();
         assert_eq!(find_root(&t, 4), Some(g));
         assert_eq!(find_root(&t, 1), None);
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// A shell script with a zip behind it, as GOG's is, replaces an older
+    /// unpack whole; a file that is no installer changes nothing.
+    #[test]
+    fn unpacks_a_zip_behind_a_script() {
+        use std::io::Write;
+        let t = std::env::temp_dir().join(format!("ar-zip-{}", std::process::id()));
+        let dest = t.join("own/game");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old"), b"x").unwrap();
+        let mut z = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        z.start_file("data/noarch/game/game/DAT/FILE024.DAT", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"code").unwrap();
+        let mut sh = b"#!/bin/sh\nexit\n".to_vec();
+        sh.extend(z.finish().unwrap().into_inner());
+        let file = t.join("gog_another_world.sh");
+        fs::write(&file, sh).unwrap();
+        install_zip(&file, &dest).unwrap();
+        assert_eq!(fs::read(dest.join(MARK)).unwrap(), b"code");
+        assert!(!dest.join("old").exists());
+        fs::write(&file, b"not a zip").unwrap();
+        assert!(install_zip(&file, &dest).is_err());
+        assert!(dest.join(MARK).is_file());
         fs::remove_dir_all(&t).unwrap();
     }
 }

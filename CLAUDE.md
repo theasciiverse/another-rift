@@ -6,11 +6,14 @@ Rust + Ratatui. It runs the game's own bytecode and polygons, read from the
 player's copy of the 20th Anniversary Edition (GOG or Steam), the way
 ScummVM runs the games it supports. We ship our engine, never the game's data.
 
-**Status (2026-11-13):** 0.1.0, first working cut. The intro plays from
+**Status (2026-12-23):** 0.2.0, for the catalog: with no copy of the game
+found, the first screen (`src/setup.rs`) says the player needs their own and
+takes GOG's installer or the game folder there. First cut 2026-11-13. The intro plays from
 start to end, the game carries on into the first level, and it takes input
 (Lester swims out of the pool and walks on). Text is drawn. Sound and
 music since 2026-12-14 (`src/sound.rs`).
-The 100x30 preview is `asciiverse/another-rift.cast` (58 s of the intro).
+The 100x30 preview is `asciiverse/another-rift.cast` (58 s of the intro in
+Mosaic, `asciiverse/record-preview.sh`).
 
 ## Name
 
@@ -71,6 +74,11 @@ The earlier note here said Chahi released the source. He did not.
   GOG's installer: 78 MB, under a second), the Windows .exe through
   innoextract when on the PATH. The Steam search is untested (no Steam
   copy here). `--part N --pos C` starts at a checkpoint (variable 0)
+- `src/setup.rs`: the first screen when `find_data` finds nothing and
+  stdout is a terminal. A folder given there is remembered in
+  `game-folder.txt` in our data folder; an installer is unpacked beside and
+  moved in whole. `av` starts titles in their install folder with stderr in
+  a log, so an error message alone would never be seen
 - `src/sound.rs`: the bytecode's sound cues (opcode 0x18 a sample on one
   of four channels with a pitch index and volume, 0x1A music, resource 0
   stop all) mixed to 44.1 kHz stereo and played through rodio. Pitch from
@@ -97,14 +105,7 @@ cargo run --release -- --dump out/intro --frames 1600   # frames as images
 RUST_LOG=debug cargo run --release 2>play.log        # session log: keys, state every 25 frames
 ```
 
-Recording the preview (hub/RECORDING.md):
-
-```bash
-TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 asciinema rec --headless \
-  --window-size 100x30 --idle-time-limit 2 --capture-env "TERM,COLORTERM,LANG" \
-  --title "Another Rift" --command "./target/release/another-rift --seconds 58" \
-  --overwrite asciiverse/another-rift.cast
-```
+Recording the preview: `asciiverse/record-preview.sh`.
 
 ## Next
 
