@@ -19,20 +19,26 @@ Mosaic, `asciiverse/record-preview.sh`).
 
 Another World becomes Another Rift: the game's inciting event is a physics
 experiment that tears Lester Knight Chaykin into another dimension, a
-literal rift between worlds. Collision-checked clean in July 2026.
+literal rift between worlds.
 
 ## Source situation (checked 2026-11-13)
 
-The earlier note here said Chahi released the source. He did not.
-
 - The open engines are reverse-engineered: Gregory Montoir's raw/rawgl,
   and Fabien Sanglard's bytecode interpreter (GPL-2.0-or-later). rawgl's
-  current repository has no licence file.
+  current repository has no license file.
 - The game's data is Chahi's and still sold (20th Anniversary Edition).
   Every open engine asks for the player's own data files.
 - So Another Rift is our own engine (GPL-3.0-or-later, compatible with the
   references), and players point it at their own copy.
 
+## The game files
+
+`cargo run --release -- --install FILE` unpacks GOG's Linux installer for
+development; `data/` in this folder works too, and `.gitignore` keeps it and
+the installers out of git. The primary reference for the VM is Chahi's
+Technical Book, which comes with GOG's extras: 63 handwritten pages in
+French with one page per VM instruction, the memory layout, the polygon
+format with a worked example, pages, palettes and variables.
 
 ## Data layout (20th Anniversary Edition, `data/game/`)
 
@@ -70,10 +76,9 @@ The earlier note here said Chahi released the source. He did not.
 - `src/install.rs`: finding the player's copy (own folder, then GOG and
   Steam install places, Steam's other libraries from libraryfolders.vdf,
   folders named Another World, four levels down) and `--install FILE`:
-  GOG's Linux .sh unpacked with the zip crate (2026-12-14, checked on
-  GOG's installer: 78 MB, under a second), the Windows .exe through
-  innoextract when on the PATH. The Steam search is untested (no Steam
-  copy here). `--part N --pos C` starts at a checkpoint (variable 0)
+  GOG's Linux .sh unpacked with the zip crate (78 MB, a few
+  seconds), the Windows .exe through
+  innoextract when on the PATH. The Steam search is untested. `--part N --pos C` starts at a checkpoint (variable 0)
 - `src/setup.rs`: the first screen when `find_data` finds nothing and
   stdout is a terminal. A folder given there is remembered in
   `game-folder.txt` in our data folder; an installer is unpacked beside and
